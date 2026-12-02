@@ -31,7 +31,7 @@ static_assert(16000000 % (int)FS == 0 && 16000000 / (int)FS >= 80 && 16000000 / 
 // (D18 = P0.11, only used by the IMU on the Sense variant, as an input) and drive D9 as CS.
 SPIClass tftSPI(NRF_SPIM3, 18 /* dummy MISO */, D8 /* SCK */, D10 /* MOSI */);
 Arduino_DataBus *bus = new Arduino_HWSPI(PIN_TFT_DC, PIN_TFT_CS, &tftSPI);
-Arduino_GFX *gfx = new Arduino_NV3007(bus, PIN_TFT_RST, 1 /* landscape */, false, 142, 428,
+Arduino_GFX *gfx = new Arduino_NV3007(bus, PIN_TFT_RST, 3 /* landscape, 180 deg: 1 showed upside down on V1 */, false, 142, 428,
                                       12, 0, 14, 0, nv3007_279_init_operations,
                                       sizeof(nv3007_279_init_operations));
 
