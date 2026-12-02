@@ -22,6 +22,14 @@ constexpr float F_MIN = 100;       // Hz, below the front end's ~106 Hz high-pas
 constexpr float F_MAX = 2400;      // Hz, ~15 m/s, well above a long jump run-up
 constexpr float SNR_MIN = 8;       // peak / band mean needed to count as a target
 constexpr int SPI_HZ = 16000000;   // drop to 8 MHz if the display shows garbage
+// Bench injection test: D5 (SW3 pad 1, SW3 not fitted) outputs a 3.3 V square wave that steps
+// through INJECT_MPS. Wire it through 1 Mohm to J1 pin 2 (/IF), radar unplugged. R1 = 1k,
+// R3 = 130k, so /PRE gets ~0.43 V p-p, like a strong 3.3 mV radar signal (10 Mohm for a
+// realistic level). BTN2 is off. The expected speed is shown top right ("inj") and in CSV column 6.
+// PWM and SAADC share HFCLK, so this checks the chain and the analysis, not the clock accuracy.
+constexpr bool INJECT = false; // false = normal operation
+constexpr float INJECT_MPS[] = {1, 2, 4, 6, 8, 10, 12, 14};
+constexpr uint32_t INJECT_STEP_MS = 4000;  // ~30 frames per speed
 // SAADC timer divider: 16 MHz / FS must be a whole number in 80..2047 (FS >= ~7816 Hz)
 static_assert(16000000 % (int)FS == 0 && 16000000 / (int)FS >= 80 && 16000000 / (int)FS <= 2047,
               "FS not reachable with the SAADC sample timer");
@@ -151,9 +159,13 @@ void setup() {
   pinMode(PIN_CHARGING_CURRENT, OUTPUT);
   digitalWrite(PIN_CHARGING_CURRENT, LOW);  // 100 mA charging instead of 50 mA
   pinMode(PIN_BTN1, INPUT_PULLUP);
-  pinMode(PIN_BTN2, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(PIN_BTN1), onBtn1, FALLING);
-  attachInterrupt(digitalPinToInterrupt(PIN_BTN2), onBtn2, FALLING);
+  if (INJECT) {
+    pinMode(PIN_BTN2, OUTPUT);  // tone() only sets PSEL, not the GPIO direction
+  } else {
+    pinMode(PIN_BTN2, INPUT_PULLUP);
+    attachInterrupt(digitalPinToInterrupt(PIN_BTN2), onBtn2, FALLING);
+  }
 
   analogReference(AR_DEFAULT);  // 0..3.6 V
   analogReadResolution(12);
@@ -173,8 +185,32 @@ void setup() {
   drawBattery(batteryVolts());
 }
 
+// Steps the injected tone every INJECT_STEP_MS. Returns the speed the analysis should find, m/s.
+float injectStep() {
+  static uint32_t t0;
+  static int i = -1;
+  static float expect = 0;
+  if (i >= 0 && millis() - t0 < INJECT_STEP_MS) return expect;
+  t0 = millis();
+  i = (i + 1) % (int)(sizeof INJECT_MPS / sizeof INJECT_MPS[0]);
+  const unsigned hz = lroundf(INJECT_MPS[i] * doppler::HZ_PER_MPS);
+  tone(PIN_BTN2, hz);  // hardware PWM, keeps running during capture()
+  // Tone.cpp divides a 125 kHz clock by the integer 125000 / hz; that is the real tone
+  expect = 125000.0f / (125000 / hz) / doppler::HZ_PER_MPS;
+  char s[8];
+  snprintf(s, sizeof s, "%5.1f", expect * (kmh ? 3.6f : 1.0f));
+  gfx->setTextSize(2);  // free area right of the big digits (they end at x = 304)
+  gfx->setTextColor(RGB565_CYAN, RGB565_BLACK);
+  gfx->setCursor(320, 40);
+  gfx->print("inj");
+  gfx->setCursor(320, 62);
+  gfx->print(s);
+  return expect;
+}
+
 void loop() {
   static uint32_t lastBat = 0;
+  const float expect = INJECT ? injectStep() : 0;
   const int ms = capture();
   const doppler::Peak p = doppler::analyse(samples, re, im, N, FS, F_MIN, F_MAX, SNR_MIN);
   const float mps = p.valid ? p.hz / doppler::HZ_PER_MPS : 0;
@@ -188,6 +224,6 @@ void loop() {
     lastBat = millis();
     drawBattery(batteryVolts());
   }
-  // CSV for bench tuning: Hz, m/s, SNR, valid, capture ms (128 expected)
-  Serial.printf("%.1f,%.2f,%.1f,%d,%d\n", p.hz, mps, p.snr, p.valid, ms);
+  // CSV for bench tuning: Hz, m/s, SNR, valid, capture ms (128 expected), injected m/s (0 = off)
+  Serial.printf("%.1f,%.2f,%.1f,%d,%d,%.2f\n", p.hz, mps, p.snr, p.valid, ms, expect);
 }
