@@ -1,6 +1,6 @@
 // MAR07 SpeedRadar firmware: CDM324 Doppler radar -> FFT -> speed on a 2.79" NV3007 TFT.
 // Board: Seeed XIAO nRF52840 ("Seeed nRF52 Boards" core 1.1.x, the non-mbed one).
-// Library: "GFX Library for Arduino" (Arduino_GFX) 1.6.x.
+// Library: "GFX Library for Arduino" (Arduino_GFX), tested to compile with 1.7.0.
 #include <Arduino_GFX_Library.h>
 #include "doppler.h"
 
@@ -22,6 +22,9 @@ constexpr float F_MIN = 100;       // Hz, below the front end's ~106 Hz high-pas
 constexpr float F_MAX = 2400;      // Hz, ~15 m/s, well above a long jump run-up
 constexpr float SNR_MIN = 8;       // peak / band mean needed to count as a target
 constexpr int SPI_HZ = 16000000;   // drop to 8 MHz if the display shows garbage
+// SAADC timer divider: 16 MHz / FS must be a whole number in 80..2047 (FS >= ~7816 Hz)
+static_assert(16000000 % (int)FS == 0 && 16000000 / (int)FS >= 80 && 16000000 / (int)FS <= 2047,
+              "FS not reachable with the SAADC sample timer");
 
 // D9 is wired to the display's CS, but on the XIAO it is also the default SPI MISO.
 // The display is write-only, so give the SPI peripheral an unused pin for MISO
@@ -42,18 +45,55 @@ volatile bool btn1 = false, btn2 = false;
 void onBtn1() { static uint32_t t; if (millis() - t > 200) { t = millis(); btn1 = true; } }
 void onBtn2() { static uint32_t t; if (millis() - t > 200) { t = millis(); btn2 = true; } }
 
-// Paced capture: one analogRead every 1/FS. Returns how many samples were late.
+// N samples of A0 at exactly FS: the SAADC runs on its own timer (16 MHz / CC) and writes
+// straight to RAM via EasyDMA. analogRead() re-inits the SAADC per call and can't hold 8 kHz
+// (first bring-up: 753 of 1024 samples late). Returns the capture time in ms (128 expected).
 int capture() {
-  const uint32_t period = 1000000UL / FS;
-  int late = 0;
-  uint32_t t = micros();
-  for (int i = 0; i < N; i++) {
-    if ((int32_t)(micros() - t) > (int32_t)period) late++;
-    while ((int32_t)(micros() - t) < 0) {}
-    t += period;
-    samples[i] = analogRead(PIN_RADAR_IN);
+  // The SAADC timer runs from HFCLK. TinyUSB only keeps the crystal on while USB is plugged in
+  // (and stops it on unplug); on the RC oscillator every speed would be off by percents.
+  const uint32_t xtalRunning = (CLOCK_HFCLKSTAT_SRC_Xtal << CLOCK_HFCLKSTAT_SRC_Pos)
+                             | (CLOCK_HFCLKSTAT_STATE_Running << CLOCK_HFCLKSTAT_STATE_Pos);
+  if ((NRF_CLOCK->HFCLKSTAT & xtalRunning) != xtalRunning) {
+    NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
+    NRF_CLOCK->TASKS_HFCLKSTART = 1;
+    while (!NRF_CLOCK->EVENTS_HFCLKSTARTED) {}
+    NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
   }
-  return late;
+  const uint32_t t0 = millis();
+  NRF_SAADC->RESOLUTION = SAADC_RESOLUTION_VAL_12bit;
+  NRF_SAADC->OVERSAMPLE = SAADC_OVERSAMPLE_OVERSAMPLE_Bypass;
+  for (int i = 0; i < 8; i++) {
+    NRF_SAADC->CH[i].PSELP = SAADC_CH_PSELP_PSELP_NC;
+    NRF_SAADC->CH[i].PSELN = SAADC_CH_PSELN_PSELN_NC;
+  }
+  NRF_SAADC->CH[0].CONFIG = (SAADC_CH_CONFIG_GAIN_Gain1_6 << SAADC_CH_CONFIG_GAIN_Pos)  // 0..3.6 V,
+                          | (SAADC_CH_CONFIG_REFSEL_Internal << SAADC_CH_CONFIG_REFSEL_Pos)  // same as analogRead
+                          | (SAADC_CH_CONFIG_TACQ_3us << SAADC_CH_CONFIG_TACQ_Pos)
+                          | (SAADC_CH_CONFIG_MODE_SE << SAADC_CH_CONFIG_MODE_Pos);
+  NRF_SAADC->CH[0].PSELP = SAADC_CH_PSELP_PSELP_AnalogInput0;  // PIN_RADAR_IN: A0 = P0.02 = AIN0
+  NRF_SAADC->SAMPLERATE = (uint32_t)(16000000 / FS) | (SAADC_SAMPLERATE_MODE_Timers << SAADC_SAMPLERATE_MODE_Pos);
+  NRF_SAADC->RESULT.PTR = (uint32_t)samples;  // results are int16; negatives fixed below
+  NRF_SAADC->RESULT.MAXCNT = N;
+  NRF_SAADC->ENABLE = SAADC_ENABLE_ENABLE_Enabled;
+
+  NRF_SAADC->EVENTS_STARTED = 0;
+  NRF_SAADC->TASKS_START = 1;
+  while (!NRF_SAADC->EVENTS_STARTED) {}
+  NRF_SAADC->EVENTS_STARTED = 0;
+  NRF_SAADC->EVENTS_END = 0;
+  NRF_SAADC->TASKS_SAMPLE = 1;  // one trigger, the internal timer does the rest
+  while (!NRF_SAADC->EVENTS_END) {}
+  NRF_SAADC->EVENTS_END = 0;
+  NRF_SAADC->EVENTS_STOPPED = 0;
+  NRF_SAADC->TASKS_STOP = 1;
+  while (!NRF_SAADC->EVENTS_STOPPED) {}
+  NRF_SAADC->EVENTS_STOPPED = 0;  // analogRead() expects all three events cleared on entry
+
+  NRF_SAADC->SAMPLERATE = 0;  // back to task mode for analogRead() (battery)
+  NRF_SAADC->ENABLE = SAADC_ENABLE_ENABLE_Disabled;
+  for (int i = 0; i < N; i++)
+    if (samples[i] > 4095) samples[i] = 0;  // small negative int16 near 0 V
+  return millis() - t0;
 }
 
 float batteryVolts() {
@@ -135,7 +175,7 @@ void setup() {
 
 void loop() {
   static uint32_t lastBat = 0;
-  const int late = capture();
+  const int ms = capture();
   const doppler::Peak p = doppler::analyse(samples, re, im, N, FS, F_MIN, F_MAX, SNR_MIN);
   const float mps = p.valid ? p.hz / doppler::HZ_PER_MPS : 0;
   if (mps > vmax) vmax = mps;
@@ -148,6 +188,6 @@ void loop() {
     lastBat = millis();
     drawBattery(batteryVolts());
   }
-  // CSV for bench tuning: Hz, m/s, SNR, valid, late samples
-  Serial.printf("%.1f,%.2f,%.1f,%d,%d\n", p.hz, mps, p.snr, p.valid, late);
+  // CSV for bench tuning: Hz, m/s, SNR, valid, capture ms (128 expected)
+  Serial.printf("%.1f,%.2f,%.1f,%d,%d\n", p.hz, mps, p.snr, p.valid, ms);
 }
