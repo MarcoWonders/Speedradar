@@ -75,6 +75,8 @@ What it does:
 
 V1 result (2026-12-02, USB power, radar unplugged), through 1 MΩ: all eight steps (1 to 14 m/s) read within 0.4 Hz of the real tone (≤0.05 FFT bin, ≤0.01 m/s), every frame valid, SNR 58 to 114, capture 127 to 129 ms. Wired straight to /IF (preamp hard clipped) gave the same readings. Through 10 MΩ (≈0.33 mV at /IF, ≈43 mV p-p at /PRE): same readings, SNR 64 to 126. The SNR hardly depends on the input level because the MAX9814's AGC levels its output, so it is no measure of sensitivity; it does show a 0.33 mV-equivalent signal is detected with a wide margin over the threshold of 8. Clock check with a scope on D5: 2.2727 kHz (expected 2272.73 Hz) and 322.16 Hz (expected 322.16 Hz), so HFCLK runs on the crystal (on USB power; still to check on battery).
 
+**Speaker test (whole chain, radar fitted).** A speaker cone vibrating at f Hz gives an IF tone at f Hz, so a tone generator in front of the radar (5 to 20 cm, cone facing it) reads as speed = f / 160.9 m/s. The tone comes from the phone's own crystal, so this also checks the absolute scale. V1 result (2026-12-03, LiPo, radar fitted): 1609 Hz from a phone read 36.0 km/h (10 m/s).
+
 The tuning values (sample rate, frequency band, SNR threshold, SPI speed) sit together near the top of `SpeedRadar.ino`.
 
 The display's CS line is on D9, which is also the XIAO's default SPI MISO pin. The firmware therefore gives the SPI peripheral an unused internal pin as MISO and drives D9 as CS.
@@ -83,6 +85,8 @@ The display's CS line is on D9, which is also the XIAO's default SPI MISO pin. T
 
 Not decided yet, to be checked on V1 first.
 
+- **Fix J1's pin order (found on V1).** J1 has 5V on pin 1 and GND on pin 3; the CDM324 has them the other way round. On V1 the radar only works plugged in rotated 180°, so it sticks out past the left edge of the board. In V2, swap the 5V and GND pins in the J1 footprint (IF stays in the middle).
+- **No radar on USB alone (found on V1).** Without a battery the radar's 5V sags to about 1.1 V and fluctuates, because the TPS63900 is fed from BAT through the XIAO's charger. That gave a false constant reading of about 1 m/s. With a LiPo it reads 4.985 V. Either accept this (a battery is always fitted) or feed the TPS63900 from VUSB through a diode as well.
 - **Built-in injection with the radar fitted.** Route the XIAO's NFC1 pad (P0.09, a bottom pad of the module, unused on V1) to /IF: NFC1 → 10k → 10 nF to GND (low-pass, rounds the square wave and keeps edge noise off /IF) → 100 nF (DC block) → R_INJ → /IF. Fit R_INJ as a DNP option (1 to 10 MΩ) so it can be removed if it adds noise. Firmware: set UICR NFCPINS to GPIO once. A `#define` in the sketch does nothing in core 1.1.12; build with `--build-property compiler.c.extra_flags=-DCONFIG_NFCT_PINS_AS_GPIOS` (the UICR write is in the core's `SystemInit()`), or do the NVMC write to `NRF_UICR->NFCPINS` in `setup()` and reset. Drive P0.09 low when idle, and inject a known tone for one frame at boot to check the whole chain with the radar on. Check on V1 first: radar plugged in and powered, the 1 MΩ injection wire on TP1, and see whether the tone still comes through (the CDM324's IF output impedance is not in its datasheet).
 
 ## Placement
