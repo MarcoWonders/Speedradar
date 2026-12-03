@@ -41,7 +41,7 @@ inline void fft(float *re, float *im, int n) {
 struct Peak {
   float hz;     // interpolated peak frequency
   float snr;    // peak magnitude / mean magnitude in the search band
-  bool valid;   // snr >= threshold
+  bool valid;   // snr >= threshold, a local maximum, and hz inside [fmin, fmax]
 };
 
 // s: n raw ADC samples taken at fs Hz. re/im: scratch buffers of n floats.
@@ -79,7 +79,9 @@ inline Peak analyse(const uint16_t *s, float *re, float *im, int n, float fs,
   Peak p;
   p.hz = (k + d) * bin_hz;
   p.snr = band_mean > 0 ? b / band_mean : 0;
-  p.valid = p.snr >= snr_min;
+  // a maximum on the band edge is the slope of a peak outside the band, not a target;
+  // the interpolation would extrapolate it to a speed outside the band
+  p.valid = p.snr >= snr_min && b >= a && b >= c && p.hz >= fmin && p.hz <= fmax;
   return p;
 }
 
