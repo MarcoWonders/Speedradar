@@ -30,6 +30,12 @@ constexpr int SPI_HZ = 16000000;   // drop to 8 MHz if the display shows garbage
 constexpr bool INJECT = false; // false = normal operation
 constexpr float INJECT_MPS[] = {1, 2, 4, 6, 8, 10, 12, 14};
 constexpr uint32_t INJECT_STEP_MS = 4000;  // ~30 frames per speed
+// Run graph right of the big digits: speed of the current or last run, frame by frame.
+constexpr float RUN_MIN = 2.0f;   // m/s: a frame at least this fast starts or continues a run
+constexpr int RUN_END = 8;        // this many slower frames in a row (~1.4 s) end the run
+constexpr float RUN_SHOW = 5.0f;  // m/s: a run is only shown once it gets this fast
+constexpr float G_MAX = 12.0f;    // m/s at the top of the graph, grid lines at 5 and 10 m/s
+constexpr int GX = 312, GY = 26, GW = 112, GH = 74, G_PX = 4;  // box (digits end at x = 304), px per frame
 // SAADC timer divider: 16 MHz / FS must be a whole number in 80..2047 (FS >= ~7816 Hz)
 static_assert(16000000 % (int)FS == 0 && 16000000 / (int)FS >= 80 && 16000000 / (int)FS <= 2047,
               "FS not reachable with the SAADC sample timer");
@@ -140,6 +146,61 @@ void drawSpeed(float mps, bool valid) {
   gfx->print(kmh ? "km/h" : "m/s ");
 }
 
+// ponytail: one point per frame (~5.6/s), the last 28 frames (~5 s) of a run fit the box;
+// overlapping FFT frames would double the rate if the curve looks too coarse.
+constexpr int RUN_N = GW / G_PX;
+// The core builds with -Ofast (fast-math): isnan() is always false there, so a dropout is marked with -1.
+constexpr float GAP = -1;
+float cur[RUN_N], last[RUN_N];    // current run and last shown run, oldest first; GAP = dropout
+int curLen = 0, lastLen = 0, runGap = RUN_END;  // points stored; slow frames since the last fast one
+float curMax = 0;
+
+void runPush(float v) {
+  if (curLen == RUN_N) memmove(cur, cur + 1, --curLen * sizeof cur[0]);  // full: scroll left
+  cur[curLen++] = v;
+}
+
+// Returns true when the graph changed. A run only replaces the shown one once it reaches
+// RUN_SHOW, so jogging back through the beam or a stray peak doesn't wipe the last run-up.
+bool runUpdate(float mps) {
+  if (mps < RUN_MIN) {
+    if (runGap < RUN_END) runGap++;
+    return false;
+  }
+  if (runGap >= RUN_END) {                        // a new run starts
+    if (curMax >= RUN_SHOW) { memcpy(last, cur, sizeof cur); lastLen = curLen; }
+    curLen = 0;
+    curMax = 0;
+  } else {
+    for (; runGap > 0; runGap--) runPush(GAP);    // dropouts inside the run show as gaps
+  }
+  runGap = 0;
+  runPush(mps);
+  curMax = fmaxf(curMax, mps);
+  return curMax >= RUN_SHOW;
+}
+
+void runClear() { curLen = lastLen = 0; curMax = 0; runGap = RUN_END; }
+
+void drawGraph() {
+  const bool live = curMax >= RUN_SHOW;
+  const float *run = live ? cur : last;
+  const int runLen = live ? curLen : lastLen;
+  gfx->fillRect(GX, GY, GW, GH, RGB565_BLACK);
+  for (float v = 5; v < G_MAX; v += 5)
+    gfx->drawFastHLine(GX, GY + GH - 1 - lroundf(v / G_MAX * (GH - 1)), GW, RGB565_DARKGREY);
+  gfx->drawFastHLine(GX, GY + GH - 1, GW, RGB565_LIGHTGREY);
+  int px = -1, py = 0;
+  for (int i = 0; i < runLen; i++) {
+    if (run[i] == GAP) { px = -1; continue; }
+    const int x = GX + i * G_PX + G_PX / 2;
+    const int y = GY + GH - 1 - lroundf(fminf(run[i], G_MAX) / G_MAX * (GH - 1));
+    if (px >= 0) gfx->drawLine(px, py, x, y, RGB565_GREEN);
+    else gfx->drawPixel(x, y, RGB565_GREEN);
+    px = x; py = y;
+  }
+}
+
 void drawBattery(float v) {
   char s[8];
   snprintf(s, sizeof s, "%.2fV", v);
@@ -183,6 +244,7 @@ void setup() {
   delay(1500);
   gfx->fillScreen(RGB565_BLACK);
   drawBattery(batteryVolts());
+  if (!INJECT) drawGraph();  // the injection test uses this area
 }
 
 // Steps the injected tone every INJECT_STEP_MS. Returns the speed the analysis should find, m/s.
@@ -215,11 +277,13 @@ void loop() {
   const doppler::Peak p = doppler::analyse(samples, re, im, N, FS, F_MIN, F_MAX, SNR_MIN);
   const float mps = p.valid ? p.hz / doppler::HZ_PER_MPS : 0;
   if (mps > vmax) vmax = mps;
+  bool graph = runUpdate(mps);
 
-  if (btn1) { btn1 = false; vmax = 0; }   // BTN1: reset max
+  if (btn1) { btn1 = false; vmax = 0; runClear(); graph = true; }  // BTN1: reset max and graph
   if (btn2) { btn2 = false; kmh = !kmh; } // BTN2: km/h <-> m/s
 
   drawSpeed(mps, p.valid);
+  if (graph && !INJECT) drawGraph();
   if (millis() - lastBat > 5000) {
     lastBat = millis();
     drawBattery(batteryVolts());

@@ -67,7 +67,8 @@ Battery current can be measured with an ammeter across the power switch (SW1) wh
 What it does:
 - Samples A0 at exactly 8 kHz on the SAADC's own timer (EasyDMA), takes 1024 samples (128 ms per frame), runs an FFT and picks the strongest peak between 100 and 2400 Hz.
 - Shows the speed in large digits, the maximum speed since the last reset, and the battery voltage.
-- BTN1 resets the maximum. BTN2 switches between km/h and m/s.
+- A small graph right of the digits shows the speed of the current or last run, one point per frame (the last ~5 s, 0 to 12 m/s, grid at 5 and 10 m/s). A run starts at the first frame of at least 2 m/s and ends after ~1.4 s below that. A new run replaces the shown one once it reaches 5 m/s, so walking back through the beam doesn't wipe the last run-up.
+- BTN1 resets the maximum and the graph. BTN2 switches between km/h and m/s.
 - At boot it feeds a synthetic 10 m/s tone through the analysis and shows `selftest PASS` or `FAIL`.
 - Prints one CSV line per frame over USB serial: `Hz, m/s, SNR, valid, capture ms (128 expected), injected m/s (0 = off)`. Use this for tuning on the bench.
 
