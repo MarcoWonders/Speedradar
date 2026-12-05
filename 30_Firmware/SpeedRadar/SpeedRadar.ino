@@ -36,6 +36,7 @@ constexpr int RUN_END = 8;        // this many slower frames in a row (~1.4 s) e
 constexpr float RUN_SHOW = 5.0f;  // m/s: a run is only shown once it gets this fast
 constexpr float G_MAX = 12.0f;    // m/s at the top of the graph, grid lines at 5 and 10 m/s
 constexpr int GX = 312, GY = 26, GW = 112, GH = 74, G_PX = 4;  // box (digits end at x = 304), px per frame
+constexpr int G_LW = 2;           // line width in px (1 was too thin on V1)
 // SAADC timer divider: 16 MHz / FS must be a whole number in 80..2047 (FS >= ~7816 Hz)
 static_assert(16000000 % (int)FS == 0 && 16000000 / (int)FS >= 80 && 16000000 / (int)FS <= 2047,
               "FS not reachable with the SAADC sample timer");
@@ -149,6 +150,7 @@ void drawSpeed(float mps, bool valid) {
 // ponytail: one point per frame (~5.6/s), the last 28 frames (~5 s) of a run fit the box;
 // overlapping FFT frames would double the rate if the curve looks too coarse.
 constexpr int RUN_N = GW / G_PX;
+static_assert(GX + (RUN_N - 1) * G_PX + G_PX / 2 + G_LW - 1 < GX + GW, "graph pen leaves the box (fillRect won't clear it)");
 // The core builds with -Ofast (fast-math): isnan() is always false there, so a dropout is marked with -1.
 constexpr float GAP = -1;
 float cur[RUN_N], last[RUN_N];    // current run and last shown run, oldest first; GAP = dropout
@@ -195,8 +197,10 @@ void drawGraph() {
     if (run[i] == GAP) { px = -1; continue; }
     const int x = GX + i * G_PX + G_PX / 2;
     const int y = GY + GH - 1 - lroundf(fminf(run[i], G_MAX) / G_MAX * (GH - 1));
-    if (px >= 0) gfx->drawLine(px, py, x, y, RGB565_GREEN);
-    else gfx->drawPixel(x, y, RGB565_GREEN);
+    for (int dx = 0; dx < G_LW; dx++)  // G_LW x G_LW pen; +dx/+dy stays inside the box (x <= 423, y <= 88)
+      for (int dy = 0; dy < G_LW; dy++)
+        if (px >= 0) gfx->drawLine(px + dx, py + dy, x + dx, y + dy, RGB565_GREEN);
+        else gfx->drawPixel(x + dx, y + dy, RGB565_GREEN);
     px = x; py = y;
   }
 }
