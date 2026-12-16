@@ -2,7 +2,7 @@
 
 A battery-powered Doppler speed radar that stands next to (or behind) a long jump runway and shows the athlete's approach speed on a TFT display. The goal is to see whether the run-up speed is consistent from jump to jump.
 
-> **Status: work in progress.** The schematic is complete. The PCB (4 layers, 111 × 49 mm, 4 × M3 holes on a 103 × 41 mm pattern) is routed and passes DRC with no unconnected items. The first boards (V1) were ordered at JLCPCB on 17 November 2026; the fabrication files are in `20_Hardware/MAR07_SpeedRadar/production/`. A first enclosure design exists (see below). A first firmware compiles but has not run on hardware. Nothing has been assembled or tested yet.
+> **Status: work in progress.** The schematic is complete. The PCB (4 layers, 111 × 49 mm, 4 × M3 holes on a 103 × 41 mm pattern) is routed and passes DRC with no unconnected items. The first boards (V1) were ordered at JLCPCB on 17 November 2026; the fabrication files are in `20_Hardware/MAR07_SpeedRadar/production/`. A first enclosure design exists (see below). **The first V1 prototype is in (December 2026) and the hardware works.** The radar connector J1 has its supply pins swapped, so on V1 the radar has to be plugged in rotated 180° (see Ideas for V2).
 
 ## How it works
 
